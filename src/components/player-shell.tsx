@@ -34,6 +34,20 @@ import {
 /** 片段时间统一保留 1 位小数：与面板展示保持一致，避免浮点尾巴 */
 const round1 = (v: number) => Math.round(v * 10) / 10;
 
+const PLAYER_BUFFER_SECONDS = 120;
+const PREFETCH_LEAD_SECONDS = PLAYER_BUFFER_SECONDS + 30;
+const MIN_PREFETCH_BUFFER_SECONDS = 15;
+
+function bufferedAhead(video: HTMLVideoElement | undefined): number {
+  if (!video) return 0;
+  for (let i = 0; i < video.buffered.length; i++) {
+    if (video.buffered.start(i) <= video.currentTime && video.currentTime <= video.buffered.end(i)) {
+      return video.buffered.end(i) - video.currentTime;
+    }
+  }
+  return 0;
+}
+
 /**
  * 播放器外壳：ArtPlayer + hls.js（旧版 player.js 的 React 化）。
  * 保留：广告分片过滤、自动连播回调、进度回调、快捷键、移动端长按倍速、错误恢复。
@@ -217,8 +231,8 @@ export function PlayerShell({
       debug: false,
       enableWorker: true,
       backBufferLength: 90,
-      maxBufferLength: cacheEnabled ? 120 : 30,
-      maxMaxBufferLength: cacheEnabled ? 600 : 60,
+      maxBufferLength: cacheEnabled ? PLAYER_BUFFER_SECONDS : 30,
+      maxMaxBufferLength: cacheEnabled ? PLAYER_BUFFER_SECONDS : 60,
       maxBufferSize: (cacheEnabled ? 90 : 30) * 1000 * 1000,
       maxBufferHole: 0.5,
       fragLoadingMaxRetry: 6,
@@ -237,19 +251,31 @@ export function PlayerShell({
   const ensurePrefetch = (mediaUrl: string, currentTime: number, horizonSeconds?: number) => {
     const p = propsRef.current;
     if (!p.episodeKey) return;
+    const video = artRef.current?.video as HTMLVideoElement | undefined;
+    const paused = horizonSeconds === 0 || (playbackStartedRef.current && video?.paused === true);
+    // 起播和缓冲不足时优先播放；暂停后仍可从当前位置向整集预取。
+    if (!paused && bufferedAhead(video) < MIN_PREFETCH_BUFFER_SECONDS) return;
     getVideoPrefetcher().ensure({
       m3u8Url: mediaUrl,
       currentTime,
       episodeKey: p.episodeKey,
-      horizonSeconds,
+      horizonSeconds: paused ? 0 : horizonSeconds,
+      startAfterSeconds: paused ? 0 : PREFETCH_LEAD_SECONDS,
+      concurrency: paused ? 3 : 1,
       onProgress: (stats) => {
-        // 当前集预取完成且存在下一集：用独立预取器预热下一集前 7 分钟
-        if (stats.state === 'done' && p.nextUrl && p.nextEpisodeKey) {
+        // 接近片尾且当前窗口已缓存时才预热下一集，避免两集同时争用带宽。
+        const art = artRef.current;
+        if (
+          stats.state === 'done' && stats.total > 0 && stats.cached === stats.total &&
+          p.nextUrl && p.nextEpisodeKey && art && Number.isFinite(art.duration) &&
+          art.duration - art.currentTime <= 420
+        ) {
           getNextEpisodePrefetcher().ensure({
             m3u8Url: p.nextUrl,
             currentTime: 0,
             episodeKey: p.nextEpisodeKey,
             horizonSeconds: 420,
+            concurrency: paused ? 3 : 1,
           });
         }
       },
@@ -495,6 +521,7 @@ export function PlayerShell({
     recoveryRef.current = new PlaybackRecovery();
     // 换集时清掉上一集的预取窗口，避免带宽被旧集占用
     getVideoPrefetcher().stop();
+    getNextEpisodePrefetcher().stop();
     setError('');
     setShowPoster(true);
     const art = artRef.current;
@@ -524,6 +551,8 @@ export function PlayerShell({
     lastSampleRef.current = 0;
 
     let lastSave = 0;
+    let lastPrefetchThrottleCheck = 0;
+    let disposed = false;
 
     const art = new Artplayer({
       container: containerRef.current,
@@ -706,6 +735,12 @@ export function PlayerShell({
     });
     art.on('video:timeupdate', () => {
       const now = Date.now();
+      if (!art.video.paused && now - lastPrefetchThrottleCheck > 2000) {
+        lastPrefetchThrottleCheck = now;
+        const throttled = bufferedAhead(art.video) < MIN_PREFETCH_BUFFER_SECONDS;
+        getVideoPrefetcher().setThrottled(throttled);
+        getNextEpisodePrefetcher().setThrottled(throttled);
+      }
       if (now - lastSave > 5000) {
         lastSave = now;
         propsRef.current.onTimeUpdate?.(art.currentTime, art.duration);
@@ -779,19 +814,29 @@ export function PlayerShell({
       updateSkipPrompt(prompt);
     });
     art.on('video:pause', () => {
+      if (disposed) return;
       // 跳过片尾会主动 pause：此时已按「看完」处理，不能再把片尾位置写回进度
       if (!endedRef.current) propsRef.current.onPause?.(art.currentTime, art.duration);
+      // 换集或初始化时产生的 pause 不应重新启动旧集预取。
+      if (!playbackStartedRef.current) return;
       // 暂停 = 预取黄金窗口：解除限速并无限铺满整集（用户主动行为，带宽占用可接受）
       // waiting 触发的限速在此解除，否则黄金窗口会被 500ms 轮询冻结
       getVideoPrefetcher().setThrottled(false);
+      getNextEpisodePrefetcher().setThrottled(false);
       ensurePrefetch(currentMediaUrlRef.current, art.currentTime, 0);
     });
     art.on('video:waiting', () => {
-      // 卡顿：预取临时让出带宽给播放
-      getVideoPrefetcher().setThrottled(true);
+      // 卡顿时中止在途预取，让播放请求优先占用带宽。
+      getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
     });
     art.on('video:playing', () => {
-      getVideoPrefetcher().setThrottled(false);
+      // 暂停时可能有三路整集预取；恢复播放时取消它们，随后按播放优先策略重建。
+      getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
+      const throttled = bufferedAhead(art.video) < MIN_PREFETCH_BUFFER_SECONDS;
+      getVideoPrefetcher().setThrottled(throttled);
+      getNextEpisodePrefetcher().setThrottled(throttled);
     });
     art.on('video:ended', () => {
       // finishBySkip 已经手动走过结束链路：这里不能重复触发 onEnded
@@ -946,6 +991,7 @@ export function PlayerShell({
     document.addEventListener('visibilitychange', saveOnHide);
 
     return () => {
+      disposed = true;
       // 卸载前刷一次最终进度，避免丢失最后几秒。
       // 已自然播完的集数不回写，避免覆盖 onEnded 里清除的「已看完」记录
       if (!endedRef.current) {
@@ -975,6 +1021,7 @@ export function PlayerShell({
       hlsRef.current = null;
       recoveryRef.current?.dispose();
       getVideoPrefetcher().stop();
+      getNextEpisodePrefetcher().stop();
       // 播放页可能仍持有读取接口：销毁前显式置空，避免「记录当前」读到已销毁实例
       propsRef.current.onPlayerApi?.(null);
       art.destroy();

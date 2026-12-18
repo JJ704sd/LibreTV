@@ -4,8 +4,12 @@ import { SESSION_COOKIE, signSession } from '@/lib/auth';
 
 /**
  * 测活接口单测：流式 NDJSON、codec 解析、内容校验、结果缓存、内网放行。
- * 上游一律用 mock fetch，不产生真实网络请求。
+ * 采集请求和测试域名解析均走 mock。
  */
+
+vi.mock('node:dns/promises', () => ({
+  default: { lookup: vi.fn(async () => []) },
+}));
 
 const MASTER = [
   '#EXTM3U',

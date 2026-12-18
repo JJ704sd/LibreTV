@@ -81,6 +81,28 @@ body {
     'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 
+.home-hero {
+  border: 1px solid rgb(var(--c-line));
+  border-radius: 1.5rem;
+  background:
+    radial-gradient(ellipse at 93% -24%, rgb(var(--c-accent) / 0.19), transparent 58%),
+    linear-gradient(120deg, rgb(var(--c-surface)), rgb(var(--c-chip)));
+}
+
+@media (min-width: 768px) {
+  .home-hero::before {
+    content: '';
+    pointer-events: none;
+    position: absolute;
+    inset: 0 0 0 54%;
+    border-radius: inherit;
+    background:
+      radial-gradient(ellipse at 68% 47%, rgb(var(--c-accent) / 0.18), transparent 59%),
+      repeating-radial-gradient(ellipse at 68% 47%, transparent 0 15px, rgb(var(--c-accent) / 0.20) 16px 17px, transparent 18px 27px);
+    mask-image: radial-gradient(ellipse at 68% 47%, black 10%, transparent 72%);
+  }
+}
+
 @layer components {
   .card {
     @apply bg-card border border-line rounded-lg overflow-hidden transition-all duration-200;

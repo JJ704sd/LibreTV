@@ -17,7 +17,6 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   const pathname = usePathname();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  /** 移动端（<sm）折叠菜单：窄屏放不下 5 个导航项 + 3 个图标按钮 */
   const [menuOpen, setMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
   // 与首页搜索框共用同一套「最近搜索」下拉逻辑
@@ -42,16 +41,17 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
 
   return (
     <>
-      <header className="sticky top-0 z-40 bg-surface/90 backdrop-blur border-b border-line">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center gap-2 sm:gap-3">
-          <Link href="/" aria-label="LibreTV 首页" className="flex items-center shrink-0">
+      <header className="sticky top-0 z-40 border-b border-line bg-page/90 backdrop-blur-xl">
+        <div className="mx-auto flex h-14 max-w-7xl items-center gap-2 px-4 sm:h-16 sm:gap-3 sm:px-6">
+          <Link href="/" aria-label="LibreTV 首页" className="flex shrink-0 items-center gap-2.5 rounded-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/icons/icon-512.png" alt="LibreTV" className="w-7 h-7 rounded-lg" />
+            <img src="/icons/icon-96.png" alt="" width={32} height={32} className="rounded-lg" />
+            <span className="text-lg font-bold tracking-tight text-content">LibreTV</span>
           </Link>
 
           {showSearch && (
             <form
-              className="flex-1 max-w-xl hidden sm:block"
+              className="hidden min-w-0 max-w-xl flex-1 sm:block"
               onSubmit={(e) => {
                 e.preventDefault();
                 submitSearch(query);
@@ -103,7 +103,10 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
           <div className="flex-1 sm:hidden" />
 
           {/* 桌面 / 平板：完整导航 */}
-          <nav className="hidden sm:flex items-center gap-1 ml-auto">
+          <nav aria-label="主导航" className="ml-auto hidden items-center gap-1 sm:flex">
+            <HeaderLink href="/" active={pathname === '/'}>
+              首页
+            </HeaderLink>
             <HeaderLink href="/live" active={pathname === '/live'}>
               直播
             </HeaderLink>
@@ -122,8 +125,11 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             </IconButton>
           </nav>
 
-          {/* 手机：设置直接露出（最常用），其余收进汉堡菜单 */}
+          {/* 手机：直播和设置直接露出，其余收进菜单 */}
           <div className="sm:hidden flex items-center gap-1 shrink-0">
+            <HeaderLink href="/live" active={pathname === '/live'} onNavigate={closeMenu}>
+              直播
+            </HeaderLink>
             {/* 与菜单项一致：打开抽屉前先收起菜单，否则关掉设置后汉堡菜单还摊在那儿 */}
             <IconButton
               label="设置"
@@ -150,11 +156,7 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
             aria-label="主菜单"
             className="sm:hidden border-t border-line bg-surface/95 backdrop-blur px-3 py-2 pb-[calc(0.5rem_+_env(safe-area-inset-bottom))] animate-fade-in"
           >
-            {/* 直播页顶栏有搜索框（<sm 隐藏）：这里补一个入口，进了直播页再搜频道 */}
             <div className="grid grid-cols-2 gap-1.5">
-              <MenuRow href="/live" active={pathname === '/live'} icon="bolt" onNavigate={closeMenu}>
-                直播
-              </MenuRow>
               <MenuRow href="/about" active={pathname === '/about'} icon="alert" onNavigate={closeMenu}>
                 关于
               </MenuRow>
@@ -191,13 +193,15 @@ export function Header({ showSearch = false }: { showSearch?: boolean }) {
   );
 }
 
-function HeaderLink({ href, active, children }: { href: string; active: boolean; children: React.ReactNode }) {
+function HeaderLink({ href, active, onNavigate, children }: { href: string; active: boolean; onNavigate?: () => void; children: React.ReactNode }) {
   return (
     <Link
       href={href}
+      onClick={onNavigate}
+      aria-current={active ? 'page' : undefined}
       className={cn(
-        'px-2.5 py-1.5 rounded-md text-sm transition-colors',
-        active ? 'text-content bg-hover' : 'text-muted hover:text-content'
+        'inline-flex min-h-9 items-center whitespace-nowrap rounded-lg px-2.5 text-sm font-medium transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent',
+        active ? 'bg-accent/10 text-accent' : 'text-muted hover:bg-hover hover:text-content'
       )}
     >
       {children}
@@ -219,7 +223,7 @@ function IconButton({
 }) {
   return (
     <button
-      className="p-2 rounded-md text-muted hover:text-content hover:bg-hover transition-colors"
+      className="rounded-lg p-2 text-muted transition-colors hover:bg-hover hover:text-content focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
       title={label}
       aria-label={label}
       aria-expanded={expanded}

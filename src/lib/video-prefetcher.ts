@@ -2,6 +2,7 @@ import { parseM3u8Playlist, type ParsedPlaylist } from './m3u8-parse';
 import {
   buildSegmentCacheKey,
   loadCacheSettings,
+  hasCachedSegment,
   putCachedSegmentResilient,
   enforceQuota,
   ensurePersistentStorage,
@@ -43,6 +44,8 @@ export interface PrefetchOptions {
   /** 覆盖 CacheSettings.horizonSeconds；0 = 无限铺满（暂停黄金窗口使用） */
   horizonSeconds?: number;
   lookBehindSeconds?: number;
+  /** 播放器负责的前向缓冲区；后台预取从其后开始。 */
+  startAfterSeconds?: number;
   concurrency?: number;
   onProgress?: (stats: PrefetchStats) => void;
 }
@@ -51,6 +54,7 @@ interface RunDescriptor {
   m3u8Url: string;
   episodeKey: string;
   horizonSeconds: number;
+  startAfterSeconds: number;
 }
 
 /** 前向余量：正在跑的窗口距播放位置还有 60s 以上时，ensure 不重建 */
@@ -81,18 +85,22 @@ export function computeWindow(
   durations: number[],
   currentTime: number,
   horizonSeconds: number,
-  lookBehindSeconds = LOOK_BEHIND_SECONDS_DEFAULT
+  lookBehindSeconds = LOOK_BEHIND_SECONDS_DEFAULT,
+  startAfterSeconds = 0
 ): { fromIdx: number; toIdx: number } {
   const total = durations.reduce((s, d) => s + d, 0);
   const cur = Math.max(0, Math.min(currentTime, total));
-  const fromIdx = indexAtTime(durations, Math.max(0, cur - lookBehindSeconds));
   // 时长数据不可信（全 0，累计时长恒为 0）时按数量兜底，避免无限窗口
   if (total === 0) {
-    return { fromIdx, toIdx: Math.min(durations.length, fromIdx + FALLBACK_MAX_SEGMENTS) };
+    // 无法确定播放器负责的时间范围时，播放中不抢先下载；暂停时仍可按数量缓存。
+    if (startAfterSeconds > 0) return { fromIdx: 0, toIdx: 0 };
+    return { fromIdx: 0, toIdx: Math.min(durations.length, FALLBACK_MAX_SEGMENTS) };
   }
+  const fromTime = startAfterSeconds > 0 ? cur + startAfterSeconds : Math.max(0, cur - lookBehindSeconds);
+  const fromIdx = fromTime >= total ? durations.length : indexAtTime(durations, fromTime);
   if (horizonSeconds <= 0) return { fromIdx, toIdx: durations.length };
   const toTime = Math.min(total, cur + horizonSeconds);
-  const toIdx = Math.min(durations.length, indexAtTime(durations, toTime) + 1);
+  const toIdx = Math.max(fromIdx, Math.min(durations.length, indexAtTime(durations, toTime) + 1));
   return { fromIdx, toIdx };
 }
 
@@ -121,7 +129,12 @@ export class VideoPrefetcher {
       return;
     }
     const horizon = options.horizonSeconds ?? settings.horizonSeconds;
-    const descriptor: RunDescriptor = { m3u8Url: options.m3u8Url, episodeKey: options.episodeKey, horizonSeconds: horizon };
+    const descriptor: RunDescriptor = {
+      m3u8Url: options.m3u8Url,
+      episodeKey: options.episodeKey,
+      horizonSeconds: horizon,
+      startAfterSeconds: options.startAfterSeconds ?? 0,
+    };
 
     // 幂等判断：先确认是同一个运行（同集、同清单、同窗口长度），再看窗口罩不罩得住新锚点。
     // - parsing：窗口还没算出来，无从判断覆盖——只在锚点基本没变时复用，省掉「刚起跑
@@ -134,7 +147,8 @@ export class VideoPrefetcher {
       !!this.descriptor &&
       this.descriptor.m3u8Url === descriptor.m3u8Url &&
       this.descriptor.episodeKey === descriptor.episodeKey &&
-      this.descriptor.horizonSeconds === descriptor.horizonSeconds;
+      this.descriptor.horizonSeconds === descriptor.horizonSeconds &&
+      this.descriptor.startAfterSeconds === descriptor.startAfterSeconds;
     if (sameRun) {
       if (
         this.stats.state === 'parsing' &&
@@ -144,8 +158,8 @@ export class VideoPrefetcher {
       }
       if (
         this.stats.state === 'running' &&
-        options.currentTime + FORWARD_MARGIN_SECONDS < this.windowToTime &&
-        options.currentTime >= this.windowFromTime
+        options.currentTime + descriptor.startAfterSeconds + FORWARD_MARGIN_SECONDS < this.windowToTime &&
+        options.currentTime + descriptor.startAfterSeconds >= this.windowFromTime
       ) {
         return;
       }
@@ -233,7 +247,9 @@ export class VideoPrefetcher {
 
     const durations = parsed.segments.map((s) => s.duration);
     const horizon = descriptor.horizonSeconds;
-    const { fromIdx, toIdx } = computeWindow(durations, options.currentTime, horizon, options.lookBehindSeconds);
+    const { fromIdx, toIdx } = computeWindow(
+      durations, options.currentTime, horizon, options.lookBehindSeconds, descriptor.startAfterSeconds
+    );
     this.windowFromTime = durations.slice(0, fromIdx).reduce((s, d) => s + d, 0);
     this.windowToTime = durations.slice(0, toIdx).reduce((s, d) => s + d, 0);
     this.currentTime = options.currentTime;
@@ -241,10 +257,12 @@ export class VideoPrefetcher {
     // 队列：先前向，再回看（已在窗口内的跳过）
     const queue: Array<{ url: string; index: number }> = [];
     for (let i = fromIdx; i < toIdx; i++) queue.push({ url: parsed.segments[i].url, index: i + 1 });
-    for (let i = Math.max(0, fromIdx - 1); i >= 0; i--) {
-      const behindStart = durations.slice(0, i).reduce((s, d) => s + d, 0);
-      if (options.currentTime - behindStart > (options.lookBehindSeconds ?? 30)) break;
-      queue.push({ url: parsed.segments[i].url, index: i + 1 });
+    if (descriptor.startAfterSeconds === 0) {
+      for (let i = Math.max(0, fromIdx - 1); i >= 0; i--) {
+        const behindStart = durations.slice(0, i).reduce((s, d) => s + d, 0);
+        if (options.currentTime - behindStart > (options.lookBehindSeconds ?? 30)) break;
+        queue.push({ url: parsed.segments[i].url, index: i + 1 });
+      }
     }
     // 去重（回看与前向窗口重叠的片段）
     const seen = new Set<string>();
@@ -266,9 +284,17 @@ export class VideoPrefetcher {
       while (cursor < taskQueue.length) {
         if (generation !== this.generation) return;
         await this.waitForResume(generation);
+        if (generation !== this.generation) return;
         const task = taskQueue[cursor++];
         if (!task) return;
         const key = buildSegmentCacheKey(task.url);
+        if (await hasCachedSegment(key)) {
+          if (generation !== this.generation) return;
+          cached += 1;
+          this.setState({ state: 'running', cached, total: taskQueue.length, bytes });
+          continue;
+        }
+        if (generation !== this.generation) return;
         const started = performance.now();
         try {
           const res = await fetch(task.url, { signal: this.abort.signal, headers: { Accept: '*/*' } });

@@ -393,7 +393,7 @@ export function VideoCard({ item, onClick }: { item: SearchResultItem; onClick: 
   );
 }
 
-/** 豆瓣推荐卡片（无来源徽章，点击直接搜索） */
+/** 首页推荐海报，按影片名称发起搜索 */
 export function DoubanCard({ item, onClick }: { item: { title: string; cover: string; rating?: string }; onClick: () => void }) {
   const imageProxyMode = useAppStore((s) => s.imageProxyMode);
   const customImageProxy = useAppStore((s) => s.customImageProxy);
@@ -401,47 +401,37 @@ export function DoubanCard({ item, onClick }: { item: { title: string; cover: st
   useEffect(() => setImgFailed(false), [item.cover]);
 
   return (
-    <div
-      className="card cursor-pointer hover:scale-[1.03] hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-      role="button"
-      tabIndex={0}
+    <button
+      type="button"
+      className="group flex min-w-0 flex-col text-left focus-visible:outline-none"
       onClick={onClick}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          // 阻止空格触发页面滚动（AggregatedCard 已是此写法，此处对齐）
-          e.preventDefault();
-          onClick();
-        }
-      }}
     >
-      <div className="relative aspect-[2/3] bg-chip">
+      <span className="relative block aspect-[2/3] w-full overflow-hidden rounded-xl border border-line bg-chip transition-colors group-hover:border-accent/60 group-focus-visible:ring-2 group-focus-visible:ring-accent">
         {item.cover && !imgFailed ? (
           <SmartImage
             url={item.cover}
             mode={imageProxyMode}
             customProxy={customImageProxy}
-            alt={item.title}
-            className="w-full h-full object-cover"
+            alt=""
+            className="h-full w-full object-cover motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover:scale-105"
             onExhausted={() => setImgFailed(true)}
           />
         ) : (
-          <div className="w-full h-full flex items-center justify-center bg-chip">
-            <svg className="w-8 h-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <span className="flex h-full w-full items-center justify-center bg-gradient-to-br from-surface to-chip">
+            <svg aria-hidden="true" className="h-8 w-8 text-faint" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 4v16m10-16v16M3 6a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm8 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6zm4 0a1 1 0 011-1h1a1 1 0 011 1v12a1 1 0 01-1 1h-1a1 1 0 01-1-1V6z" />
             </svg>
-          </div>
+          </span>
         )}
         {item.rating && (
-          <span className={cn('absolute top-1.5 right-1.5 tag bg-black/70 text-rating font-medium')}>
+          <span className="tag absolute right-2 top-2 bg-black/80 font-semibold tabular-nums text-rating">
             ★ {item.rating}
           </span>
         )}
-      </div>
-      <div className="p-2">
-        <div className="text-xs font-medium text-content truncate" title={item.title}>
-          {item.title}
-        </div>
-      </div>
-    </div>
+      </span>
+      <span className="mt-2 block w-full truncate text-sm font-medium text-content group-hover:text-accent" title={item.title}>
+        {item.title}
+      </span>
+    </button>
   );
 }

@@ -183,6 +183,11 @@ export function LivePlayer({ url, title, onPrevChannel, onNextChannel, volumeBoo
         }
         video.play().catch(() => {});
       });
+      // 一段分片已进入缓冲表示流已恢复；之后的偶发抖动不应累计到此前的失败次数。
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        liveNetRetryCount = 0;
+        mediaRecoverCount = 0;
+      });
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (disposed || destroyed) return;
         const httpCode = data.response?.code;
